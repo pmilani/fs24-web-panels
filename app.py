@@ -62,6 +62,134 @@ stop_reader = threading.Event()
 databridge_lock = threading.Lock()
 
 
+class ApproachWarningAudio:
+    """Play the approach warning through the host's Windows audio output."""
+
+    def __init__(self, sound_path: Path) -> None:
+        self._sound_path = sound_path
+        self._condition = threading.Condition()
+        self._mode = "stop"
+        self._last_heartbeat = 0.0
+        self._thread: threading.Thread | None = None
+        self._lease_seconds = 3.0
+        self._minimum_lease_to_start_clip = 1.8
+        self._pause_seconds = 1.0
+        appdata = os.environ.get("APPDATA")
+        settings_root = Path(appdata) if appdata else ROOT
+        self._settings_path = settings_root / "DesktopXR" / "FS24-Web-Panels" / "simulation-rate.json"
+        self._enabled = False
+        self._configured = False
+        try:
+            saved = json.loads(self._settings_path.read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and isinstance(saved.get("warningSound"), bool):
+                self._enabled = saved["warningSound"]
+                self._configured = True
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    def settings(self) -> dict[str, bool]:
+        with self._condition:
+            return {"enabled": self._enabled, "configured": self._configured}
+
+    def configure(self, enabled: bool) -> None:
+        temporary_path = self._settings_path.with_suffix(".tmp")
+        self._settings_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path.write_text(
+            json.dumps({"warningSound": enabled}),
+            encoding="utf-8",
+        )
+        os.replace(temporary_path, self._settings_path)
+        with self._condition:
+            self._enabled = enabled
+            self._configured = True
+        logger.debug("Final Approach warning sound %s", "enabled" if enabled else "disabled")
+        if not enabled:
+            self.request("stop")
+
+    def request(self, action: str) -> None:
+        with self._condition:
+            previous_mode = self._mode
+            self._mode = action
+            if action == "loop":
+                self._last_heartbeat = time.monotonic()
+            if action != "stop" and (self._thread is None or not self._thread.is_alive()):
+                self._thread = threading.Thread(
+                    target=self._run,
+                    name="approach-warning-audio",
+                    daemon=True,
+                )
+                self._thread.start()
+            self._condition.notify_all()
+
+        if action == "test":
+            logger.debug("Final Approach warning sound test requested")
+        elif action == "loop" and previous_mode != "loop":
+            logger.debug("Final Approach warning sound loop started")
+        elif action == "stop" and previous_mode != "stop":
+            logger.debug("Final Approach warning sound loop stopping")
+
+        if action == "stop":
+            try:
+                import winsound
+
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except (ImportError, RuntimeError):
+                # If Windows cannot purge playback, the worker still exits
+                # after the current clip (about one second).
+                pass
+
+    def _run(self) -> None:
+        try:
+            import winsound
+        except ImportError:
+            logger.warning("Windows sound playback is unavailable")
+            with self._condition:
+                self._mode = "stop"
+            return
+
+        while True:
+            with self._condition:
+                while self._mode == "stop":
+                    self._condition.wait()
+                action = self._mode
+                if action == "loop":
+                    lease_remaining = self._lease_seconds - (time.monotonic() - self._last_heartbeat)
+                    if lease_remaining < self._minimum_lease_to_start_clip:
+                        logger.debug("Final Approach warning sound stopped: overlay heartbeat expired")
+                        self._mode = "stop"
+                        continue
+
+            try:
+                logger.debug("Playing Final Approach warning sound (%s)", action)
+                winsound.PlaySound(str(self._sound_path), winsound.SND_FILENAME)
+                logger.debug("Finished Final Approach warning sound (%s)", action)
+            except (RuntimeError, OSError) as exc:
+                logger.warning("Could not play approach warning sound: %s", exc)
+                with self._condition:
+                    if self._mode == action:
+                        self._mode = "stop"
+                continue
+
+            with self._condition:
+                if action == "test" and self._mode == "test":
+                    self._mode = "stop"
+                elif self._mode == "loop":
+                    pause_until = time.monotonic() + self._pause_seconds
+                    while self._mode == "loop":
+                        now = time.monotonic()
+                        lease_remaining = self._lease_seconds - (now - self._last_heartbeat)
+                        if lease_remaining <= 0:
+                            self._mode = "stop"
+                            break
+                        pause_remaining = pause_until - now
+                        if pause_remaining <= 0:
+                            break
+                        self._condition.wait(timeout=min(pause_remaining, lease_remaining))
+
+
+approach_warning_audio = ApproachWarningAudio(STATIC_ROOT / "simulation-rate" / "alert_simrate.wav")
+
+
 def available_views() -> list[dict[str, str]]:
     """Discover view pages from folders containing an index.html."""
     titles = {
@@ -187,6 +315,10 @@ class OverlayHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         request_path = urlparse(self.path).path
+        if request_path == "/api/approach-warning-sound":
+            self._send_json(200, approach_warning_audio.settings())
+            return
+
         if request_path == "/api/databridge":
             self._send_json(200, read_databridge_config())
             return
@@ -204,7 +336,9 @@ class OverlayHandler(BaseHTTPRequestHandler):
             return
 
         if request_path == "/api/simulation-rate":
-            body = json.dumps(telemetry.snapshot()).encode("utf-8")
+            state = telemetry.snapshot()
+            state["warning_sound_enabled"] = approach_warning_audio.settings()["enabled"]
+            body = json.dumps(state).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -236,7 +370,61 @@ class OverlayHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self) -> None:
-        if urlparse(self.path).path != "/api/databridge":
+        request_path = urlparse(self.path).path
+        if request_path == "/api/approach-warning-sound":
+            try:
+                import ipaddress
+
+                if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                    self.send_error(403, "Local requests only")
+                    return
+            except ValueError:
+                self.send_error(403, "Local requests only")
+                return
+
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1024:
+                    raise ValueError("Invalid request size")
+                payload = json.loads(self.rfile.read(length))
+                action = payload.get("action") if isinstance(payload, dict) else None
+                if action == "configure":
+                    enabled = payload.get("enabled")
+                    if not isinstance(enabled, bool):
+                        raise ValueError("Expected a boolean sound setting")
+                    approach_warning_audio.configure(enabled)
+                    self._send_json(200, approach_warning_audio.settings())
+                    return
+                if action == "diagnostic":
+                    details = payload.get("details")
+                    if not isinstance(details, dict):
+                        raise ValueError("Expected sound diagnostic details")
+                    logger.debug(
+                        "Approach sound decision: enabled=%s final_approach=%s rate_above_1x=%s "
+                        "(rate=%s, AGL=%s ft, runway=%s NM)",
+                        details.get("enabled"),
+                        details.get("final_approach"),
+                        details.get("rate_above_1x"),
+                        details.get("rate"),
+                        details.get("altitude_agl_ft"),
+                        details.get("runway_distance_nm"),
+                    )
+                    self._send_json(200, {"accepted": True})
+                    return
+                if action not in ("loop", "stop", "test"):
+                    raise ValueError("Invalid sound action")
+                approach_warning_audio.request(action)
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                logger.exception("Could not save approach warning sound setting")
+                self._send_json(500, {"error": str(exc) or "Could not save the sound setting"})
+                return
+            self._send_json(200, {"accepted": True})
+            return
+
+        if request_path != "/api/databridge":
             self.send_error(404, "Not found")
             return
 
@@ -503,6 +691,7 @@ def main() -> None:
         logger.info("Stopping overlay server")
     finally:
         stop_reader.set()
+        approach_warning_audio.request("stop")
         server.server_close()
         reader.join(timeout=2)
 

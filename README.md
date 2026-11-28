@@ -20,7 +20,7 @@ It reads live simulator data through SimConnect and serves one standalone page p
 
 ## Built-in views
 
-- **Simulation Rate:** Displays the current simulation-rate multiplier as text (1x, 2x ...), with optional Final Approach Safety showing a FINAL APPROACH label above 50 ft and at or below 2,500 ft AGL, within 8 NM of a runway, and flashing the rate when it is above 1×.
+- **Simulation Rate:** Displays the current simulation-rate multiplier as text (1x, 2x ...), with optional Final Approach Safety showing a FINAL APPROACH label above 50 ft and at or below 2,500 ft AGL, within 8 NM of a runway, and flashing the rate when it is above 1×. Its optional warning sound plays through Windows audio.
 - **Real World Clock:** Displays your local time (your system clock), so you remember to go to sleep ;) with 24-hour and AM/PM formats.
 
 ## Installation

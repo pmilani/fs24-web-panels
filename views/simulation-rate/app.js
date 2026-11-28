@@ -2,9 +2,72 @@
   const rateElement = document.getElementById("rate");
   const approachLabel = document.getElementById("approach-label");
   const settingsKey = "desktopxr.simulation-rate.config";
+  let soundLoopActive = false;
+  let lastSoundDiagnostic = "";
+
+  function sendSoundAction(action, details) {
+    const payload = { action };
+    if (details) payload.details = details;
+    return fetch("/api/approach-warning-sound", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).then((response) => {
+      if (!response.ok) throw new Error(`Sound API returned HTTP ${response.status}`);
+      return response.json();
+    }).catch((error) => {
+      console.warn(`[Simulation Rate] Could not send sound action "${action}".`, error);
+    });
+  }
+
+  function updateSoundLoop(active) {
+    if (active) {
+      if (!soundLoopActive) console.debug("[Simulation Rate] High-rate approach sound condition active.");
+      // Refresh this lease while the alert is active; the server stops audio if
+      // the overlay disappears without sending an explicit stop request.
+      sendSoundAction("loop");
+      soundLoopActive = true;
+    } else if (soundLoopActive) {
+      console.debug("[Simulation Rate] High-rate approach sound condition ended.");
+      sendSoundAction("stop");
+      soundLoopActive = false;
+    }
+  }
+
+  function reportSoundDecision(state, isFinalApproach, rateIsAbove1x) {
+    const details = {
+      enabled: state.warning_sound_enabled === true,
+      final_approach: isFinalApproach,
+      rate_above_1x: rateIsAbove1x,
+      rate: state.rate,
+      altitude_agl_ft: state.altitude_agl_ft,
+      runway_distance_nm: state.runway_distance_nm,
+    };
+    const decisionKey = JSON.stringify([
+      details.enabled,
+      details.final_approach,
+      details.rate_above_1x,
+    ]);
+    if (decisionKey !== lastSoundDiagnostic) {
+      lastSoundDiagnostic = decisionKey;
+      sendSoundAction("diagnostic", details);
+    }
+  }
+
+  window.addEventListener("pagehide", () => {
+    if (!soundLoopActive) return;
+    const body = new Blob([JSON.stringify({ action: "stop" })], { type: "application/json" });
+    navigator.sendBeacon("/api/approach-warning-sound", body);
+  });
 
   function getSettings() {
-    const defaults = { hideWhen1x: false, hideWhenEngineOff: true, finalApproachSafety: true, transparency: 5 };
+    const defaults = {
+      hideWhen1x: false,
+      hideWhenEngineOff: true,
+      finalApproachSafety: true,
+      warningSound: false,
+      transparency: 5,
+    };
     try {
       return { ...defaults, ...JSON.parse(localStorage.getItem(settingsKey) || "{}") };
     } catch {
@@ -51,6 +114,8 @@
         && Number.isFinite(runwayDistance) && runwayDistance >= 0 && runwayDistance <= 8
         && altitudeAgl > 50;
       const shouldFlashWarning = isFinalApproach && rateIsAbove1x;
+      reportSoundDecision(state, isFinalApproach, rateIsAbove1x);
+      updateSoundLoop(shouldFlashWarning && state.warning_sound_enabled === true);
       const shouldHide = !shouldFlashWarning && ((settings.hideWhen1x && rateIs1x)
         || (settings.hideWhenEngineOff && engineIsOffOrUnknown));
       rateElement.classList.toggle("final-approach-warning", shouldFlashWarning);
@@ -65,6 +130,7 @@
       rateElement.style.opacity = shouldFlashWarning ? "1" : shouldHide ? "0" : String(1 - transparency / 100);
       rateElement.setAttribute("aria-hidden", String(shouldHide));
     } catch {
+      updateSoundLoop(false);
       rateElement.textContent = "—";
       rateElement.classList.remove("final-approach-warning");
       approachLabel.classList.remove("is-active");
