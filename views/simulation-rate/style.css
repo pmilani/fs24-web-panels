@@ -23,6 +23,13 @@ body {
   padding: 2px 8px;
 }
 
+.rate-panel {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .rate {
   color: #fff;
   font-size: clamp(42px, 14vw, 88px);
@@ -31,4 +38,48 @@ body {
   letter-spacing: -0.07em;
   line-height: 1;
   white-space: nowrap;
+}
+
+.approach-label {
+  color: #fff000;
+  font-size: clamp(16px, 8vw, 32px);
+  font-weight: 900;
+  letter-spacing: .09em;
+  line-height: 1;
+  opacity: 0;
+  text-shadow: 0 0 6px #f00, 0 0 16px #ff0;
+  white-space: nowrap;
+}
+
+.approach-label.is-active {
+  animation: approach-label-alert .65s steps(2, end) infinite;
+}
+
+.rate.final-approach-warning {
+  position: relative;
+  z-index: 1;
+  padding: .12em .22em .18em;
+  border: 3px solid #fff000;
+  border-radius: .16em;
+  color: #fff;
+  background: #ed1010;
+  text-shadow: 0 0 5px #fff, 0 0 16px #ff0, 0 0 28px #f00;
+  box-shadow: 0 0 12px 5px #ff0, 0 0 32px 12px #f00;
+  transform-origin: center;
+  animation: approach-alert .65s steps(2, end) infinite;
+}
+
+@keyframes approach-alert {
+  0%, 100% { color: #fff; background: #ed1010; transform: scale(1.08) rotate(-2deg); }
+  50% { color: #111; background: #fff000; transform: scale(1.22) rotate(2deg); }
+}
+
+@keyframes approach-label-alert {
+  0%, 100% { color: #fff000; transform: scale(1.04); }
+  50% { color: #ff2020; transform: scale(1.14); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rate.final-approach-warning { animation: none; }
+  .approach-label.is-active { animation: none; color: #fff000; }
 }

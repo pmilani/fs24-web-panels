@@ -42,6 +42,8 @@ class Telemetry:
             "connected": False,
             "rate": None,
             "engine_off": None,
+            "altitude_agl_ft": None,
+            "runway_distance_nm": None,
             "updated_at": None,
             "message": "Starting SimConnect…",
         }
@@ -90,7 +92,7 @@ def available_views() -> list[dict[str, str]]:
 
 
 def simconnect_reader() -> None:
-    """Subscribe to simulation rate and wait for the simulator across restarts."""
+    """Subscribe to rate, engine, and approach telemetry across simulator restarts."""
     last_problem: str | None = None
     while not stop_reader.is_set():
         try:
@@ -104,6 +106,8 @@ def simconnect_reader() -> None:
                 definition = connection.subscribe_simdata(
                     [
                         {"name": "SIMULATION RATE", "units": "number"},
+                        {"name": "PLANE ALT ABOVE GROUND", "units": "feet"},
+                        {"name": "ATC RUNWAY DISTANCE", "units": "nautical miles"},
                         {"name": "NUMBER OF ENGINES", "units": "number"},
                         *(
                             {"name": f"GENERAL ENG COMBUSTION:{index}", "units": "bool"}
@@ -116,6 +120,8 @@ def simconnect_reader() -> None:
                     connected=True,
                     rate=None,
                     engine_off=None,
+                    altitude_agl_ft=None,
+                    runway_distance_nm=None,
                     updated_at=None,
                     message="Connected · waiting for simulator data",
                 )
@@ -125,6 +131,8 @@ def simconnect_reader() -> None:
                 while not stop_reader.is_set():
                     connection.receive(timeout_seconds=POLL_TIMEOUT_SECONDS)
                     rate = definition.simdata.get("SIMULATION RATE")
+                    altitude_agl = definition.simdata.get("PLANE ALT ABOVE GROUND")
+                    runway_distance = definition.simdata.get("ATC RUNWAY DISTANCE")
                     engine_count = definition.simdata.get("NUMBER OF ENGINES")
                     engine_off = None
                     if engine_count is not None and 1 <= int(engine_count) <= 4:
@@ -135,7 +143,12 @@ def simconnect_reader() -> None:
                         if all(value is not None for value in combustion):
                             engine_off = all(not bool(value) for value in combustion)
 
-                    if rate is not None or engine_off is not None:
+                    if (
+                        rate is not None
+                        or engine_off is not None
+                        or altitude_agl is not None
+                        or runway_distance is not None
+                    ):
                         updates: dict[str, object] = {
                             "connected": True,
                             "engine_off": engine_off,
@@ -143,6 +156,11 @@ def simconnect_reader() -> None:
                         }
                         if rate is not None:
                             updates["rate"] = float(rate)
+                        if altitude_agl is not None:
+                            updates["altitude_agl_ft"] = float(altitude_agl)
+                        if runway_distance is not None:
+                            updates["runway_distance_nm"] = float(runway_distance)
+                        if rate is not None or altitude_agl is not None or runway_distance is not None:
                             updates["updated_at"] = time.time()
                         telemetry.update(**updates)
         except Exception as exc:
@@ -151,6 +169,8 @@ def simconnect_reader() -> None:
                 connected=False,
                 rate=None,
                 engine_off=None,
+                altitude_agl_ft=None,
+                runway_distance_nm=None,
                 updated_at=None,
                 message="SimConnect host not running · waiting",
             )

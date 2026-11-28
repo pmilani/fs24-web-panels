@@ -1,9 +1,10 @@
 (() => {
   const rateElement = document.getElementById("rate");
+  const approachLabel = document.getElementById("approach-label");
   const settingsKey = "desktopxr.simulation-rate.config";
 
   function getSettings() {
-    const defaults = { hideWhen1x: false, hideWhenEngineOff: true, transparency: 5 };
+    const defaults = { hideWhen1x: false, hideWhenEngineOff: true, finalApproachSafety: true, transparency: 5 };
     try {
       return { ...defaults, ...JSON.parse(localStorage.getItem(settingsKey) || "{}") };
     } catch {
@@ -38,16 +39,37 @@
       const settings = getSettings();
       const rateIs1x = Number.isFinite(Number(state.rate)) && Math.abs(Number(state.rate) - 1) < 0.001;
       const engineIsOffOrUnknown = state.connected && state.engine_off !== false;
-      const shouldHide = (settings.hideWhen1x && rateIs1x)
-        || (settings.hideWhenEngineOff && engineIsOffOrUnknown);
+      const rateIsAbove1x = Number.isFinite(Number(state.rate)) && Number(state.rate) > 1;
+      const altitudeAgl = Number(state.altitude_agl_ft);
+      const runwayDistance = Number(state.runway_distance_nm);
+      const hasApproachData = state.altitude_agl_ft !== null && state.altitude_agl_ft !== undefined
+        && state.runway_distance_nm !== null && state.runway_distance_nm !== undefined;
+      const isFinalApproach = settings.finalApproachSafety === true
+        && state.connected
+        && hasApproachData
+        && Number.isFinite(altitudeAgl) && altitudeAgl <= 2500
+        && Number.isFinite(runwayDistance) && runwayDistance >= 0 && runwayDistance <= 8
+        && altitudeAgl > 50;
+      const shouldFlashWarning = isFinalApproach && rateIsAbove1x;
+      const shouldHide = !shouldFlashWarning && ((settings.hideWhen1x && rateIs1x)
+        || (settings.hideWhenEngineOff && engineIsOffOrUnknown));
+      rateElement.classList.toggle("final-approach-warning", shouldFlashWarning);
+      approachLabel.classList.toggle("is-active", isFinalApproach);
+      approachLabel.style.opacity = isFinalApproach ? "1" : "0";
+      approachLabel.setAttribute("aria-hidden", String(!isFinalApproach));
       const transparency = Math.min(95, Math.max(5, Number(settings.transparency) || 5));
       rateElement.textContent = state.connected && state.rate !== null
         ? formatRate(state.rate)
         : "—";
-      rateElement.style.opacity = shouldHide ? "0" : String(1 - transparency / 100);
+      // Keep the high-rate approach warning fully opaque, regardless of panel transparency.
+      rateElement.style.opacity = shouldFlashWarning ? "1" : shouldHide ? "0" : String(1 - transparency / 100);
       rateElement.setAttribute("aria-hidden", String(shouldHide));
     } catch {
       rateElement.textContent = "—";
+      rateElement.classList.remove("final-approach-warning");
+      approachLabel.classList.remove("is-active");
+      approachLabel.style.opacity = "0";
+      approachLabel.setAttribute("aria-hidden", "true");
       const transparency = Math.min(95, Math.max(5, Number(getSettings().transparency) || 5));
       rateElement.style.opacity = String(1 - transparency / 100);
       rateElement.setAttribute("aria-hidden", "false");
